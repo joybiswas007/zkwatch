@@ -7,6 +7,6 @@ bot:
 zk:
     password: strong_pass
     port: 8080
-    token: "" # leave empty you can generate via tg bot.
+    token: "" # leave empty you can generate via tg bot /token or /refresh.
     url: http://127.0.0.1
     username: username # make sure user have admin access.
