@@ -1,0 +1,402 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+)
+
+const maxTelegramMessageLen = 4000
+
+// Monitor coordinates terminal polling, alert deduplication, and Telegram bot commands.
+type Monitor struct {
+	cfg     Config
+	bot     *bot.Bot
+	sudoers map[int64]struct{}
+
+	mu          sync.RWMutex
+	terminals   []Terminal
+	lastChecked time.Time
+
+	checkNow    chan struct{}
+	tzAlerted   map[string]bool
+	downAlerted map[string]bool
+}
+
+// NewMonitor initializes the Telegram bot and registers command handlers.
+func NewMonitor(cfg Config) (*Monitor, error) {
+	sudoers := make(map[int64]struct{}, len(cfg.Bot.Sudoers))
+	for _, id := range cfg.Bot.Sudoers {
+		sudoers[id] = struct{}{}
+	}
+
+	m := &Monitor{
+		cfg:         cfg,
+		sudoers:     sudoers,
+		checkNow:    make(chan struct{}, 1),
+		tzAlerted:   make(map[string]bool),
+		downAlerted: make(map[string]bool),
+	}
+
+	b, err := bot.New(cfg.Bot.Token)
+	if err != nil {
+		return nil, fmt.Errorf("create telegram bot: %w", err)
+	}
+
+	b.RegisterHandler(
+		bot.HandlerTypeMessageText,
+		"help",
+		bot.MatchTypeCommandStartOnly,
+		m.handleHelp,
+		m.requireAuthorized,
+	)
+
+	b.RegisterHandler(
+		bot.HandlerTypeMessageText,
+		"stats",
+		bot.MatchTypeCommandStartOnly,
+		m.handleStats,
+		m.requireAuthorized,
+	)
+
+	for _, cmd := range []string{"token", "refresh"} {
+		b.RegisterHandler(
+			bot.HandlerTypeMessageText,
+			cmd,
+			bot.MatchTypeCommandStartOnly,
+			m.handleRefreshToken,
+			m.requireSudoerPM,
+		)
+	}
+
+	m.bot = b
+	return m, nil
+}
+
+// RequestCheck schedules an immediate terminal check if one is not already queued.
+func (m *Monitor) RequestCheck() {
+	select {
+	case m.checkNow <- struct{}{}:
+	default:
+	}
+}
+
+// CheckNow returns a channel notified when an immediate check is requested.
+func (m *Monitor) CheckNow() <-chan struct{} {
+	return m.checkNow
+}
+
+// StartBot starts Telegram long-polling until ctx is canceled.
+func (m *Monitor) StartBot(ctx context.Context) {
+	log.Println("Telegram bot started")
+	m.bot.Start(ctx)
+	log.Println("Telegram bot stopped")
+}
+
+// UpdateSnapshot saves the latest terminal list for /stats queries.
+func (m *Monitor) UpdateSnapshot(terminals []Terminal) {
+	copied := make([]Terminal, len(terminals))
+	copy(copied, terminals)
+
+	m.mu.Lock()
+	m.terminals = copied
+	m.lastChecked = time.Now()
+	m.mu.Unlock()
+}
+
+// CheckTerminalAlerts evaluates timezone and availability states and sends deduplicated group alerts.
+func (m *Monitor) CheckTerminalAlerts(ctx context.Context, t Terminal) {
+	m.syncAlertState(
+		ctx,
+		m.tzAlerted,
+		t.SN,
+		t.TerminalTZ != ExpectedTimezone,
+		func() string {
+			return fmt.Sprintf(
+				"<b>[WARNING] Timezone Mismatch</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nExpected: <code>GMT+%d</code> | Actual: <code>GMT+%d</code>",
+				html.EscapeString(t.Alias),
+				html.EscapeString(t.IPAddress),
+				html.EscapeString(t.SN),
+				ExpectedTimezone,
+				t.TerminalTZ,
+			)
+		},
+		func() string {
+			return fmt.Sprintf(
+				"<b>[RECOVERED] Timezone Restored</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nTimezone: <code>GMT+%d</code>",
+				html.EscapeString(t.Alias),
+				html.EscapeString(t.IPAddress),
+				html.EscapeString(t.SN),
+				t.TerminalTZ,
+			)
+		},
+	)
+
+	m.syncAlertState(
+		ctx,
+		m.downAlerted,
+		t.SN,
+		t.IsDown(),
+		func() string {
+			return fmt.Sprintf(
+				"<b>[WARNING] Terminal Down</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nStatus: <code>%s</code>",
+				html.EscapeString(t.Alias),
+				html.EscapeString(t.IPAddress),
+				html.EscapeString(t.SN),
+				html.EscapeString(t.StatusLabel()),
+			)
+		},
+		func() string {
+			return fmt.Sprintf(
+				"<b>[RECOVERED] Terminal Online</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nStatus: <code>%s</code>",
+				html.EscapeString(t.Alias),
+				html.EscapeString(t.IPAddress),
+				html.EscapeString(t.SN),
+				html.EscapeString(t.StatusLabel()),
+			)
+		},
+	)
+}
+
+func (m *Monitor) syncAlertState(
+	ctx context.Context,
+	state map[string]bool,
+	key string,
+	hasIssue bool,
+	alertText func() string,
+	recoverText func() string,
+) {
+	if hasIssue {
+		if !state[key] {
+			if err := m.sendHTML(ctx, m.cfg.Bot.GroupID, alertText()); err != nil {
+				log.Printf("Failed to send Telegram alert for %s: %v", key, err)
+				return
+			}
+			state[key] = true
+		}
+		return
+	}
+
+	if state[key] {
+		if err := m.sendHTML(ctx, m.cfg.Bot.GroupID, recoverText()); err != nil {
+			log.Printf("Failed to send Telegram recovery for %s: %v", key, err)
+			return
+		}
+		delete(state, key)
+	}
+}
+
+func (m *Monitor) requireAuthorized(next bot.HandlerFunc) bot.HandlerFunc {
+	return func(ctx context.Context, b *bot.Bot, update *models.Update) {
+		if update.Message == nil {
+			return
+		}
+
+		chatID := update.Message.Chat.ID
+		if chatID == m.cfg.Bot.GroupID {
+			next(ctx, b, update)
+			return
+		}
+
+		if update.Message.From == nil || !m.isSudoer(update.Message.From.ID) {
+			if update.Message.From != nil {
+				log.Printf("Unauthorized command attempt by user ID %d in chat %d", update.Message.From.ID, chatID)
+			}
+			if err := m.sendHTML(ctx, chatID, "Unauthorized."); err != nil {
+				log.Printf("Failed to send unauthorized reply: %v", err)
+			}
+			return
+		}
+
+		next(ctx, b, update)
+	}
+}
+
+func (m *Monitor) requireSudoerPM(next bot.HandlerFunc) bot.HandlerFunc {
+	return func(ctx context.Context, b *bot.Bot, update *models.Update) {
+		if update.Message == nil || update.Message.From == nil {
+			return
+		}
+
+		chatID := update.Message.Chat.ID
+		if update.Message.Chat.Type != models.ChatTypePrivate {
+			if err := m.sendHTML(ctx, chatID, "This command can only be used in private chat."); err != nil {
+				log.Printf("Failed to send PM-only reply: %v", err)
+			}
+			return
+		}
+
+		userID := update.Message.From.ID
+		if !m.isSudoer(userID) {
+			log.Printf("Unauthorized PM command attempt by user ID %d", userID)
+			if err := m.sendHTML(ctx, chatID, "Unauthorized."); err != nil {
+				log.Printf("Failed to send unauthorized reply: %v", err)
+			}
+			return
+		}
+
+		next(ctx, b, update)
+	}
+}
+
+func (m *Monitor) isSudoer(userID int64) bool {
+	_, ok := m.sudoers[userID]
+	return ok
+}
+
+func (m *Monitor) handleRefreshToken(ctx context.Context, b *bot.Bot, update *models.Update) {
+	if update.Message == nil {
+		return
+	}
+
+	chatID := update.Message.Chat.ID
+	token, err := getToken(ctx, m.cfg.ZK.BaseURL(), m.cfg.ZK.Username, m.cfg.ZK.Password)
+	if err != nil {
+		log.Printf("Failed to refresh ZK token: %v", err)
+		if sendErr := m.sendHTML(ctx, chatID, fmt.Sprintf("Failed to fetch token: <code>%s</code>", html.EscapeString(err.Error()))); sendErr != nil {
+			log.Printf("Failed to send token error reply: %v", sendErr)
+		}
+		return
+	}
+
+	if err := SaveZKToken(token); err != nil {
+		log.Printf("Failed to save ZK token to config: %v", err)
+		if sendErr := m.sendHTML(ctx, chatID, fmt.Sprintf("Token fetched, but failed to save to config: <code>%s</code>", html.EscapeString(err.Error()))); sendErr != nil {
+			log.Printf("Failed to send token save error reply: %v", sendErr)
+		}
+		return
+	}
+
+	m.RequestCheck()
+	log.Printf("ZK token saved by sudoer %d", update.Message.From.ID)
+
+	if err := m.sendHTML(ctx, chatID, "Token saved. Running terminal check now."); err != nil {
+		log.Printf("Failed to send token success reply: %v", err)
+	}
+}
+
+func (m *Monitor) handleHelp(ctx context.Context, b *bot.Bot, update *models.Update) {
+	if update.Message == nil {
+		return
+	}
+
+	text := fmt.Sprintf(
+		"<b>ZKTeco TZ Monitor</b>\n\n"+
+			"<b>Commands:</b>\n"+
+			"/stats - Show terminal ID, IP, serial number, status, and timezone\n"+
+			"/token - Fetch or refresh the ZKTeco API token (sudoers in PM only)\n"+
+			"/refresh - Alias for /token (sudoers in PM only)\n"+
+			"/help - Show this help message\n\n"+
+			"<i>Checking every %s (Expected TZ: GMT+%d)</i>",
+		CheckInterval,
+		ExpectedTimezone,
+	)
+
+	if err := m.sendHTML(ctx, update.Message.Chat.ID, text); err != nil {
+		log.Printf("Failed to send /help reply: %v", err)
+	}
+}
+
+func (m *Monitor) handleStats(ctx context.Context, b *bot.Bot, update *models.Update) {
+	if update.Message == nil {
+		return
+	}
+
+	m.mu.RLock()
+	terminals := make([]Terminal, len(m.terminals))
+	copy(terminals, m.terminals)
+	lastChecked := m.lastChecked
+	m.mu.RUnlock()
+
+	if lastChecked.IsZero() {
+		msg := "No terminal data available yet. Please try again in a moment."
+		if GetZKToken() == "" {
+			msg = "Token not initialized yet. A sudoer must run /token or /refresh in private chat."
+		}
+		if err := m.sendHTML(ctx, update.Message.Chat.ID, msg); err != nil {
+			log.Printf("Failed to send /stats reply: %v", err)
+		}
+		return
+	}
+
+	var onlineCount, downCount, tzIssues int
+	entries := make([]string, 0, len(terminals))
+	for _, t := range terminals {
+		switch t.State {
+		case "1":
+			onlineCount++
+		case "3":
+			downCount++
+		}
+		if t.TerminalTZ != ExpectedTimezone {
+			tzIssues++
+		}
+
+		entries = append(entries, fmt.Sprintf(
+			"• <b>%s</b>\n  ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  Status: <code>%s</code> | TZ: <code>GMT+%d</code>",
+			html.EscapeString(t.Alias),
+			t.ID,
+			html.EscapeString(t.IPAddress),
+			html.EscapeString(t.SN),
+			html.EscapeString(t.StatusLabel()),
+			t.TerminalTZ,
+		))
+	}
+
+	header := fmt.Sprintf(
+		"<b>Terminal Stats</b> (Total: %d | Online: %d | Down: %d | TZ Issues: %d)\n<i>Updated: %s</i>\n\n",
+		len(terminals),
+		onlineCount,
+		downCount,
+		tzIssues,
+		lastChecked.Format("2006-01-02 15:04:05"),
+	)
+
+	if len(entries) == 0 {
+		if err := m.sendHTML(ctx, update.Message.Chat.ID, header+"No terminals found."); err != nil {
+			log.Printf("Failed to send /stats reply: %v", err)
+		}
+		return
+	}
+
+	m.sendChunkedHTML(ctx, update.Message.Chat.ID, header, entries)
+}
+
+func (m *Monitor) sendChunkedHTML(ctx context.Context, chatID int64, header string, entries []string) {
+	var sb strings.Builder
+	sb.WriteString(header)
+
+	for _, entry := range entries {
+		addition := entry + "\n"
+		if sb.Len()+len(addition) > maxTelegramMessageLen {
+			if err := m.sendHTML(ctx, chatID, sb.String()); err != nil {
+				log.Printf("Failed to send /stats chunk: %v", err)
+				return
+			}
+			sb.Reset()
+		}
+		sb.WriteString(addition)
+	}
+
+	if sb.Len() > 0 {
+		if err := m.sendHTML(ctx, chatID, sb.String()); err != nil {
+			log.Printf("Failed to send /stats chunk: %v", err)
+		}
+	}
+}
+
+func (m *Monitor) sendHTML(ctx context.Context, chatID int64, text string) error {
+	_, err := m.bot.SendMessage(ctx, &bot.SendMessageParams{
+		ChatID:    chatID,
+		Text:      text,
+		ParseMode: models.ParseModeHTML,
+	})
+	return err
+}

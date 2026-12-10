@@ -1,0 +1,30 @@
+# Local config & secrets
+.zkwatch.yaml
+.env
+.env.*
+
+# Binaries for programs and plugins
+zkwatch
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary & coverage output
+*.test
+*.out
+coverage.*
+
+# Go workspace file
+go.work
+go.work.sum
+
+# Logs
+*.log
+
+# Editor & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
