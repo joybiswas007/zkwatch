@@ -1,0 +1,12 @@
+services:
+  zkwatch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: zkwatch
+    container_name: zkwatch
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./.zkwatc.yaml:/app/.zkwatch.yaml
