@@ -4,7 +4,7 @@ FROM golang:1.27.5-alpine3.25 AS builder
 
 WORKDIR /app
 
-RUN apk add --no-cache make
+RUN apk --no-cache add git make build-base coreutils
 
 ENV GOPROXY=direct \
     GOCACHE=/go-cache \
