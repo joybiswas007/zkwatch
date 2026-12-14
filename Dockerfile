@@ -1,4 +1,4 @@
-FROM go:1.27.5-alpine3.24 AS base
+FROM golang:1.27.5-alpine3.25 AS base
 
 WORKDIR /app
 
@@ -15,9 +15,9 @@ COPY . .
 RUN --mount=type=cache,target=/gomod-cache --mount=type=cache,target=/go-cache \
 	go build -o zkwatch .
 
-FROM alpine:3.24.1 AS runtime
+FROM alpine:3.25 AS runtime
 WORKDIR /app
-RUN apk add --no-cache tzdata curl
+RUN apk add --no-cache tzdata 
 ENV TZ="UTC"
 COPY --from=base /app/zkwatch /app/zkwatch
 ENTRYPOINT [ "/app/zkwatch" ]
