@@ -31,7 +31,7 @@ var httpClient = &http.Client{
 func main() {
 	var cfgFile string
 
-	flag.StringVar(&cfgFile, "cfg", "", "Path to configuration file (default: $PWD/.zkwatch.yaml)")
+	flag.StringVar(&cfgFile, "conf", "", "Path to configuration file (default: $PWD/.zkwatch.yaml)")
 	flag.Parse()
 
 	Init(cfgFile)

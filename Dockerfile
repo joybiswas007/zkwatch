@@ -21,3 +21,4 @@ RUN apk add --no-cache tzdata
 ENV TZ="UTC"
 COPY --from=base /app/zkwatch /app/zkwatch
 ENTRYPOINT [ "/app/zkwatch" ]
+CMD [ "--conf", "/app/.zkwatch.yaml" ]
