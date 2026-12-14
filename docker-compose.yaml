@@ -14,7 +14,7 @@ services:
     environment:
       - TZ=UTC
     volumes:
-      - ./.zkwatch.yaml:/app/.zkwatch.yaml
+      - .zkwatch.yaml:/app/.zkwatch.yaml
     logging:
       driver: json-file
       options:
