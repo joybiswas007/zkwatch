@@ -1,24 +1,37 @@
-FROM golang:1.27.5-alpine3.25 AS base
+# syntax=docker/dockerfile:1
+
+FROM golang:1.27.5-alpine3.25 AS builder
 
 WORKDIR /app
 
-RUN apk --no-cache add git make build-base coreutils
-ENV GOPROXY=direct
+RUN apk add --no-cache make
+
+ENV GOPROXY=direct \
+    GOCACHE=/go-cache \
+    GOMODCACHE=/gomod-cache \
+    CGO_ENABLED=0
 
 COPY go.mod go.sum ./
-
-ENV GOCACHE=/go-cache
-ENV GOMODCACHE=/gomod-cache 
+RUN --mount=type=cache,target=/gomod-cache \
+    go mod download
 
 COPY . .
-
-RUN --mount=type=cache,target=/gomod-cache --mount=type=cache,target=/go-cache \
-	go build -o zkwatch .
+RUN --mount=type=cache,target=/gomod-cache \
+    --mount=type=cache,target=/go-cache \
+    make build
 
 FROM alpine:3.25 AS runtime
-WORKDIR /app
-RUN apk add --no-cache tzdata 
+
+RUN apk add --no-cache ca-certificates tzdata && \
+    addgroup -g 1000 -S zkwatch && \
+    adduser -u 1000 -S -G zkwatch zkwatch
+
 ENV TZ="UTC"
-COPY --from=base /app/zkwatch /app/zkwatch
-ENTRYPOINT [ "/app/zkwatch" ]
-CMD [ "--conf", "/app/.zkwatch.yaml" ]
+
+WORKDIR /app
+COPY --from=builder --chown=zkwatch:zkwatch /app/zkwatch /app/zkwatch
+
+USER zkwatch
+
+ENTRYPOINT ["/app/zkwatch"]
+CMD ["--conf", "/app/.zkwatch.yaml"]

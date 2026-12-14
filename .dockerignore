@@ -1,0 +1,16 @@
+.git
+.gitignore
+.dockerignore
+.vscode
+.idea
+.zkwatch.yaml
+.env
+.env.*
+zkwatch
+*.exe
+*.test
+*.out
+coverage.*
+*.log
+Dockerfile
+docker-compose.yaml

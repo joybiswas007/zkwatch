@@ -3,10 +3,20 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: zkwatch
+    image: zkwatch:latest
     container_name: zkwatch
     restart: unless-stopped
-    ports:
-      - "8080:8080"
+    stop_grace_period: 15s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=UTC
     volumes:
       - ./.zkwatch.yaml:/app/.zkwatch.yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
