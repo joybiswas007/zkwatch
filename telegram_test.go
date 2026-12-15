@@ -1,0 +1,165 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+)
+
+func newTestMonitor(t *testing.T) (*Monitor, *[]string, <-chan struct{}) {
+	t.Helper()
+
+	var (
+		mu   sync.Mutex
+		sent []string
+	)
+	done := make(chan struct{}, 10)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err == nil {
+			if text := r.FormValue("text"); text != "" {
+				mu.Lock()
+				sent = append(sent, text)
+				mu.Unlock()
+				done <- struct{}{}
+			}
+		} else if err := r.ParseForm(); err == nil {
+			if text := r.FormValue("text"); text != "" {
+				mu.Lock()
+				sent = append(sent, text)
+				mu.Unlock()
+				done <- struct{}{}
+			}
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":     true,
+			"result": map[string]any{"message_id": 1},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	b, err := bot.New("test-token", bot.WithServerURL(srv.URL), bot.WithSkipGetMe())
+	if err != nil {
+		t.Fatalf("bot.New: %v", err)
+	}
+
+	m := &Monitor{
+		cfg: Config{
+			Bot: Bot{
+				GroupID: 100,
+			},
+		},
+		bot:         b,
+		sudoers:     map[int64]struct{}{1: {}},
+		checkNow:    make(chan struct{}, 1),
+		tzAlerted:   make(map[string]bool),
+		downAlerted: make(map[string]bool),
+	}
+	m.registerHandlers()
+	return m, &sent, done
+}
+
+func waitForMessage(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Telegram message")
+	}
+}
+
+func TestHandleDown_ListsOnlyDownTerminals(t *testing.T) {
+	m, sent, done := newTestMonitor(t)
+
+	m.UpdateSnapshot([]Terminal{
+		{ID: 1, Alias: "Gate A", IPAddress: "10.0.0.1", SN: "SN1", State: "1", TerminalTZ: 6},
+		{ID: 2, Alias: "Gate B", IPAddress: "10.0.0.2", SN: "SN2", State: "3", TerminalTZ: 6},
+		{ID: 3, Alias: "Gate C", IPAddress: "10.0.0.3", SN: "SN3", State: "3", TerminalTZ: 5},
+	})
+
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 999},
+			Text: "/down",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 5},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	if len(*sent) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(*sent))
+	}
+	msg := (*sent)[0]
+	if !strings.Contains(msg, "Down: 2 / Total: 3") {
+		t.Errorf("expected summary header in %q", msg)
+	}
+	if strings.Contains(msg, "Gate A") {
+		t.Errorf("did not expect online terminal Gate A in %q", msg)
+	}
+	if !strings.Contains(msg, "Gate B") || !strings.Contains(msg, "Gate C") {
+		t.Errorf("expected down terminals Gate B and Gate C in %q", msg)
+	}
+}
+
+func TestHandleDown_NoneDown(t *testing.T) {
+	m, sent, done := newTestMonitor(t)
+
+	m.UpdateSnapshot([]Terminal{
+		{ID: 1, Alias: "Gate A", IPAddress: "10.0.0.1", SN: "SN1", State: "1", TerminalTZ: 6},
+	})
+
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 999},
+			Text: "/down",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 5},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	if len(*sent) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(*sent))
+	}
+	if !strings.Contains((*sent)[0], "No down terminals found.") {
+		t.Errorf("expected no down terminals message, got %q", (*sent)[0])
+	}
+}
+
+func TestHandleDown_NotReady(t *testing.T) {
+	m, sent, done := newTestMonitor(t)
+
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 999},
+			Text: "/down",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 5},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	if len(*sent) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(*sent))
+	}
+	if !strings.Contains((*sent)[0], "No terminal data available yet") && !strings.Contains((*sent)[0], "Token not initialized yet") {
+		t.Errorf("unexpected not-ready message: %q", (*sent)[0])
+	}
+}

@@ -50,7 +50,13 @@ func NewMonitor(cfg Config) (*Monitor, error) {
 		return nil, fmt.Errorf("create telegram bot: %w", err)
 	}
 
-	b.RegisterHandler(
+	m.bot = b
+	m.registerHandlers()
+	return m, nil
+}
+
+func (m *Monitor) registerHandlers() {
+	m.bot.RegisterHandler(
 		bot.HandlerTypeMessageText,
 		"help",
 		bot.MatchTypeCommandStartOnly,
@@ -58,7 +64,7 @@ func NewMonitor(cfg Config) (*Monitor, error) {
 		m.requireAuthorized,
 	)
 
-	b.RegisterHandler(
+	m.bot.RegisterHandler(
 		bot.HandlerTypeMessageText,
 		"stats",
 		bot.MatchTypeCommandStartOnly,
@@ -66,8 +72,16 @@ func NewMonitor(cfg Config) (*Monitor, error) {
 		m.requireAuthorized,
 	)
 
+	m.bot.RegisterHandler(
+		bot.HandlerTypeMessageText,
+		"down",
+		bot.MatchTypeCommandStartOnly,
+		m.handleDown,
+		m.requireAuthorized,
+	)
+
 	for _, cmd := range []string{"token", "refresh"} {
-		b.RegisterHandler(
+		m.bot.RegisterHandler(
 			bot.HandlerTypeMessageText,
 			cmd,
 			bot.MatchTypeCommandStartOnly,
@@ -75,9 +89,6 @@ func NewMonitor(cfg Config) (*Monitor, error) {
 			m.requireSudoerPM,
 		)
 	}
-
-	m.bot = b
-	return m, nil
 }
 
 // RequestCheck schedules an immediate terminal check if one is not already queued.
@@ -291,6 +302,7 @@ func (m *Monitor) handleHelp(ctx context.Context, b *bot.Bot, update *models.Upd
 		"<b>ZKTeco TZ Monitor</b>\n\n"+
 			"<b>Commands:</b>\n"+
 			"/stats - Show terminal ID, IP, serial number, status, and timezone\n"+
+			"/down - List all down terminals\n"+
 			"/token - Fetch or refresh the ZKTeco API token (sudoers in PM only)\n"+
 			"/refresh - Alias for /token (sudoers in PM only)\n"+
 			"/help - Show this help message\n\n"+
@@ -309,20 +321,8 @@ func (m *Monitor) handleStats(ctx context.Context, b *bot.Bot, update *models.Up
 		return
 	}
 
-	m.mu.RLock()
-	terminals := make([]Terminal, len(m.terminals))
-	copy(terminals, m.terminals)
-	lastChecked := m.lastChecked
-	m.mu.RUnlock()
-
-	if lastChecked.IsZero() {
-		msg := "No terminal data available yet. Please try again in a moment."
-		if GetZKToken() == "" {
-			msg = "Token not initialized yet. A sudoer must run /token or /refresh in private chat."
-		}
-		if err := m.sendHTML(ctx, update.Message.Chat.ID, msg); err != nil {
-			log.Printf("Failed to send /stats reply: %v", err)
-		}
+	terminals, lastChecked, ok := m.ensureSnapshotReady(ctx, update.Message.Chat.ID, "/stats")
+	if !ok {
 		return
 	}
 
@@ -339,15 +339,7 @@ func (m *Monitor) handleStats(ctx context.Context, b *bot.Bot, update *models.Up
 			tzIssues++
 		}
 
-		entries = append(entries, fmt.Sprintf(
-			"• <b>%s</b>\n  ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  Status: <code>%s</code> | TZ: <code>GMT+%d</code>",
-			html.EscapeString(t.Alias),
-			t.ID,
-			html.EscapeString(t.IPAddress),
-			html.EscapeString(t.SN),
-			html.EscapeString(t.StatusLabel()),
-			t.TerminalTZ,
-		))
+		entries = append(entries, formatTerminalEntry(t))
 	}
 
 	header := fmt.Sprintf(
@@ -369,6 +361,73 @@ func (m *Monitor) handleStats(ctx context.Context, b *bot.Bot, update *models.Up
 	m.sendChunkedHTML(ctx, update.Message.Chat.ID, header, entries)
 }
 
+func (m *Monitor) handleDown(ctx context.Context, b *bot.Bot, update *models.Update) {
+	if update.Message == nil {
+		return
+	}
+
+	terminals, lastChecked, ok := m.ensureSnapshotReady(ctx, update.Message.Chat.ID, "/down")
+	if !ok {
+		return
+	}
+
+	var entries []string
+	for _, t := range terminals {
+		if t.IsDown() {
+			entries = append(entries, formatTerminalEntry(t))
+		}
+	}
+
+	header := fmt.Sprintf(
+		"<b>Down Terminals</b> (Down: %d / Total: %d)\n<i>Updated: %s</i>\n\n",
+		len(entries),
+		len(terminals),
+		lastChecked.Format("2006-01-02 15:04:05"),
+	)
+
+	if len(entries) == 0 {
+		if err := m.sendHTML(ctx, update.Message.Chat.ID, header+"No down terminals found."); err != nil {
+			log.Printf("Failed to send /down reply: %v", err)
+		}
+		return
+	}
+
+	m.sendChunkedHTML(ctx, update.Message.Chat.ID, header, entries)
+}
+
+func (m *Monitor) ensureSnapshotReady(ctx context.Context, chatID int64, cmd string) ([]Terminal, time.Time, bool) {
+	m.mu.RLock()
+	terminals := make([]Terminal, len(m.terminals))
+	copy(terminals, m.terminals)
+	lastChecked := m.lastChecked
+	m.mu.RUnlock()
+
+	if lastChecked.IsZero() {
+		msg := "No terminal data available yet. Please try again in a moment."
+		if GetZKToken() == "" {
+			msg = "Token not initialized yet. A sudoer must run /token or /refresh in private chat."
+		}
+		if err := m.sendHTML(ctx, chatID, msg); err != nil {
+			log.Printf("Failed to send %s reply: %v", cmd, err)
+		}
+		return nil, time.Time{}, false
+	}
+
+	return terminals, lastChecked, true
+}
+
+func formatTerminalEntry(t Terminal) string {
+	return fmt.Sprintf(
+		"• <b>%s</b>\n  ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  Status: <code>%s</code> | TZ: <code>GMT+%d</code>",
+		html.EscapeString(t.Alias),
+		t.ID,
+		html.EscapeString(t.IPAddress),
+		html.EscapeString(t.SN),
+		html.EscapeString(t.StatusLabel()),
+		t.TerminalTZ,
+	)
+}
+
 func (m *Monitor) sendChunkedHTML(ctx context.Context, chatID int64, header string, entries []string) {
 	var sb strings.Builder
 	sb.WriteString(header)
@@ -377,7 +436,7 @@ func (m *Monitor) sendChunkedHTML(ctx context.Context, chatID int64, header stri
 		addition := entry + "\n"
 		if sb.Len()+len(addition) > maxTelegramMessageLen {
 			if err := m.sendHTML(ctx, chatID, sb.String()); err != nil {
-				log.Printf("Failed to send /stats chunk: %v", err)
+				log.Printf("Failed to send chunk: %v", err)
 				return
 			}
 			sb.Reset()
@@ -387,7 +446,7 @@ func (m *Monitor) sendChunkedHTML(ctx context.Context, chatID int64, header stri
 
 	if sb.Len() > 0 {
 		if err := m.sendHTML(ctx, chatID, sb.String()); err != nil {
-			log.Printf("Failed to send /stats chunk: %v", err)
+			log.Printf("Failed to send chunk: %v", err)
 		}
 	}
 }
