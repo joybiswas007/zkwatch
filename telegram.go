@@ -26,6 +26,7 @@ type Monitor struct {
 	lastChecked time.Time
 
 	checkNow    chan struct{}
+	alertMu     sync.Mutex
 	tzAlerted   map[string]bool
 	downAlerted map[string]bool
 }
@@ -122,8 +123,32 @@ func (m *Monitor) UpdateSnapshot(terminals []Terminal) {
 	m.mu.Unlock()
 }
 
+// PruneAlertState removes alert entries for terminals no longer present in the latest snapshot.
+func (m *Monitor) PruneAlertState(terminals []Terminal) {
+	active := make(map[string]struct{}, len(terminals))
+	for _, t := range terminals {
+		active[t.SN] = struct{}{}
+	}
+
+	m.alertMu.Lock()
+	defer m.alertMu.Unlock()
+
+	for sn := range m.tzAlerted {
+		if _, ok := active[sn]; !ok {
+			delete(m.tzAlerted, sn)
+		}
+	}
+	for sn := range m.downAlerted {
+		if _, ok := active[sn]; !ok {
+			delete(m.downAlerted, sn)
+		}
+	}
+}
+
 // CheckTerminalAlerts evaluates timezone and availability states and sends deduplicated group alerts.
 func (m *Monitor) CheckTerminalAlerts(ctx context.Context, t Terminal) {
+	m.alertMu.Lock()
+	defer m.alertMu.Unlock()
 	expectedTZ := m.cfg.ZK.ExpectedTZ()
 	m.syncAlertState(
 		ctx,

@@ -70,6 +70,7 @@ func main() {
 				return
 			case <-monitor.CheckNow():
 				checkAllTerminals(ctx, monitor)
+				ticker.Reset(cfg.ZK.CheckInterval)
 			case <-ticker.C:
 				checkAllTerminals(ctx, monitor)
 			}
@@ -173,6 +174,7 @@ func checkAllTerminals(ctx context.Context, monitor *Monitor) {
 	}
 
 	monitor.UpdateSnapshot(allTerminals)
+	monitor.PruneAlertState(allTerminals)
 
 	log.Printf(
 		"Terminal check completed | Checked: %d | Issues: %d",

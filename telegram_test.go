@@ -258,3 +258,33 @@ func TestCheckTerminalAlerts_ConfiguredTimezone(t *testing.T) {
 		t.Errorf("unexpected timezone alert message: %q", (*sent)[0])
 	}
 }
+
+func TestPruneAlertState_RemovesDeletedTerminals(t *testing.T) {
+	m, _, done := newTestMonitor(t)
+
+	m.CheckTerminalAlerts(context.Background(), Terminal{
+		Alias: "Gate 1", IPAddress: "10.0.0.1", SN: "SN1", State: "3", TerminalTZ: 5,
+	})
+	waitForMessage(t, done)
+	waitForMessage(t, done)
+
+	m.CheckTerminalAlerts(context.Background(), Terminal{
+		Alias: "Gate 2", IPAddress: "10.0.0.2", SN: "SN2", State: "3", TerminalTZ: 5,
+	})
+	waitForMessage(t, done)
+	waitForMessage(t, done)
+
+	m.PruneAlertState([]Terminal{
+		{SN: "SN1"},
+	})
+
+	m.alertMu.Lock()
+	defer m.alertMu.Unlock()
+
+	if !m.downAlerted["SN1"] || !m.tzAlerted["SN1"] {
+		t.Error("expected SN1 alert state to be retained")
+	}
+	if m.downAlerted["SN2"] || m.tzAlerted["SN2"] {
+		t.Error("expected deleted terminal SN2 to be pruned from alert state")
+	}
+}
