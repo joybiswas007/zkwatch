@@ -4,10 +4,10 @@ Monitor ZKTeco punch devices for downtime and timezone changes and get notified 
 
 ## Features
 
-- **Periodic Terminal Polling**: Queries all paginated terminals (`/iclock/api/terminals/`) every `1m` (and immediately on startup or token refresh).
+- **Periodic Terminal Polling**: Queries all paginated terminals (`/iclock/api/terminals/`) at the configured interval (`zk.check_interval` in `.zkwatch.yaml`), and immediately on startup or token refresh.
 - **Availability & Timezone Monitoring**:
   - Detects down terminals (`state == "3"`).
-  - Detects timezone mismatches against the expected `GMT+6` (`ExpectedTimezone = 6`).
+  - Detects timezone mismatches against the configured GMT offset (`zk.expected_timezone` in `.zkwatch.yaml`).
 - **Deduplicated Alerts & Recovery Notifications**: Sends `[WARNING]` alerts to the configured Telegram group when an issue starts and `[RECOVERED]` messages once the terminal comes back online or its timezone is restored.
 - **Telegram Bot Commands**: Query live terminal stats, list down terminals, and fetch/refresh the ZKTeco API token directly from Telegram.
 - **Role-Based Access Control**:
@@ -34,6 +34,17 @@ By default, `zkwatch` looks for `.zkwatch.yaml` in the current working directory
 ```bash
 ./zkwatch --conf /path/to/config.yaml
 ```
+
+### Polling & Timezone Options
+
+In `.zkwatch.yaml` under `zk`:
+
+- **`expected_timezone`**: Expected terminal GMT offset (`-12` to `14`, e.g., `6` for `GMT+6`, `0` for `GMT+0`, `-5` for `GMT-5`).
+- **`check_interval`**: How often to poll terminals, using Go duration format:
+  - Seconds: `30s`, `45s`
+  - Minutes: `1m`, `5m`, `15m`
+  - Hours: `1h`, `2h`
+  - Combined: `1h30m`, `2m30s`
 
 ## Running
 

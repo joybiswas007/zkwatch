@@ -59,6 +59,13 @@ func (t Terminal) StatusLabel() string {
 	}
 }
 
+func formatGMTOffset(offset int) string {
+	if offset < 0 {
+		return fmt.Sprintf("GMT%d", offset)
+	}
+	return fmt.Sprintf("GMT+%d", offset)
+}
+
 func (t Terminal) IsDown() bool {
 	return t.State == "3"
 }

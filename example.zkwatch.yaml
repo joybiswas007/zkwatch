@@ -5,6 +5,8 @@ bot:
         - 01098765
     token: bot_token_from_bot_father
 zk:
+    check_interval: 1m
+    expected_timezone: 6
     password: strong_pass
     port: 8080
     token: "" # leave empty you can generate via tg bot /token or /refresh.

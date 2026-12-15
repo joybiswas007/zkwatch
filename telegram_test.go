@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/spf13/viper"
 )
 
 func newTestMonitor(t *testing.T) (*Monitor, *[]string, <-chan struct{}) {
@@ -53,8 +56,13 @@ func newTestMonitor(t *testing.T) (*Monitor, *[]string, <-chan struct{}) {
 		t.Fatalf("bot.New: %v", err)
 	}
 
+	defaultTZ := 6
 	m := &Monitor{
 		cfg: Config{
+			ZK: ZK{
+				ExpectedTimezone: &defaultTZ,
+				CheckInterval:    1 * time.Minute,
+			},
 			Bot: Bot{
 				GroupID: 100,
 			},
@@ -161,5 +169,92 @@ func TestHandleDown_NotReady(t *testing.T) {
 	}
 	if !strings.Contains((*sent)[0], "No terminal data available yet") && !strings.Contains((*sent)[0], "Token not initialized yet") {
 		t.Errorf("unexpected not-ready message: %q", (*sent)[0])
+	}
+}
+
+func TestConfig_ExpectedTimezoneAndCheckInterval(t *testing.T) {
+	t.Cleanup(viper.Reset)
+
+	cfgPath := filepath.Join(t.TempDir(), "zkwatch.yaml")
+	content := `
+bot:
+  group_id: -100123456
+  sudoers:
+    - 12345
+  token: bot-token
+zk:
+  url: http://127.0.0.1
+  port: 8080
+  username: admin
+  password: secret
+  expected_timezone: 0
+  check_interval: 30s
+`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	viper.Reset()
+	Init(cfgPath)
+
+	cfg, err := GetAll()
+	if err != nil {
+		t.Fatalf("GetAll: %v", err)
+	}
+	if cfg.ZK.ExpectedTZ() != 0 {
+		t.Errorf("expected ExpectedTimezone=0, got %d", cfg.ZK.ExpectedTZ())
+	}
+	if cfg.ZK.CheckInterval != 30*time.Second {
+		t.Errorf("expected CheckInterval=30s, got %s", cfg.ZK.CheckInterval)
+	}
+}
+
+func TestConfig_RequiresTimezoneAndCheckInterval(t *testing.T) {
+	t.Cleanup(viper.Reset)
+
+	cfgPath := filepath.Join(t.TempDir(), "zkwatch.yaml")
+	content := `
+bot:
+  group_id: -100123456
+  sudoers:
+    - 12345
+  token: bot-token
+zk:
+  url: http://127.0.0.1
+  port: 8080
+  username: admin
+  password: secret
+`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	viper.Reset()
+	Init(cfgPath)
+
+	if _, err := GetAll(); err == nil {
+		t.Fatal("expected validation error when expected_timezone and check_interval are omitted")
+	}
+}
+
+func TestCheckTerminalAlerts_ConfiguredTimezone(t *testing.T) {
+	m, sent, done := newTestMonitor(t)
+	tz := -5
+	m.cfg.ZK.ExpectedTimezone = &tz
+
+	m.CheckTerminalAlerts(context.Background(), Terminal{
+		Alias:      "NY Gate",
+		IPAddress:  "10.0.0.5",
+		SN:         "SN-NY",
+		State:      "1",
+		TerminalTZ: 6,
+	})
+	waitForMessage(t, done)
+
+	if len(*sent) != 1 {
+		t.Fatalf("expected 1 alert, got %d", len(*sent))
+	}
+	if !strings.Contains((*sent)[0], "Expected: <code>GMT-5</code> | Actual: <code>GMT+6</code>") {
+		t.Errorf("unexpected timezone alert message: %q", (*sent)[0])
 	}
 }

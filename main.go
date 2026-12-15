@@ -18,10 +18,8 @@ import (
 )
 
 const (
-	Limit            int = 20
-	ExpectedTimezone     = 6
-	CheckInterval        = 1 * time.Minute
-	ShutdownTimeout      = 10 * time.Second
+	Limit           int = 20
+	ShutdownTimeout     = 10 * time.Second
 )
 
 var httpClient = &http.Client{
@@ -60,7 +58,7 @@ func main() {
 	})
 
 	wg.Go(func() {
-		ticker := time.NewTicker(CheckInterval)
+		ticker := time.NewTicker(cfg.ZK.CheckInterval)
 		defer ticker.Stop()
 
 		// Run immediately on startup
@@ -140,26 +138,27 @@ func checkAllTerminals(ctx context.Context, monitor *Monitor) {
 				)
 			}
 
-			if terminal.TerminalTZ != ExpectedTimezone {
+			expectedTZ := monitor.cfg.ZK.ExpectedTZ()
+			if terminal.TerminalTZ != expectedTZ {
 				totalIssues++
 				log.Printf(
-					"[WARNING] Timezone mismatch | IP: %s | Alias: %s | SN: %s | Expected: GMT+%d | Actual: GMT+%d",
+					"[WARNING] Timezone mismatch | IP: %s | Alias: %s | SN: %s | Expected: %s | Actual: %s",
 					terminal.IPAddress,
 					terminal.Alias,
 					terminal.SN,
-					ExpectedTimezone,
-					terminal.TerminalTZ,
+					formatGMTOffset(expectedTZ),
+					formatGMTOffset(terminal.TerminalTZ),
 				)
 			}
 
-			if !terminal.IsDown() && terminal.TerminalTZ == ExpectedTimezone {
+			if !terminal.IsDown() && terminal.TerminalTZ == expectedTZ {
 				log.Printf(
-					"[OK] IP: %s | Alias: %s | SN: %s | Status: %s | Timezone: GMT+%d",
+					"[OK] IP: %s | Alias: %s | SN: %s | Status: %s | Timezone: %s",
 					terminal.IPAddress,
 					terminal.Alias,
 					terminal.SN,
 					terminal.StatusLabel(),
-					terminal.TerminalTZ,
+					formatGMTOffset(terminal.TerminalTZ),
 				)
 			}
 

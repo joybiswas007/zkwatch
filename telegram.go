@@ -124,28 +124,29 @@ func (m *Monitor) UpdateSnapshot(terminals []Terminal) {
 
 // CheckTerminalAlerts evaluates timezone and availability states and sends deduplicated group alerts.
 func (m *Monitor) CheckTerminalAlerts(ctx context.Context, t Terminal) {
+	expectedTZ := m.cfg.ZK.ExpectedTZ()
 	m.syncAlertState(
 		ctx,
 		m.tzAlerted,
 		t.SN,
-		t.TerminalTZ != ExpectedTimezone,
+		t.TerminalTZ != expectedTZ,
 		func() string {
 			return fmt.Sprintf(
-				"<b>[WARNING] Timezone Mismatch</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nExpected: <code>GMT+%d</code> | Actual: <code>GMT+%d</code>",
+				"<b>[WARNING] Timezone Mismatch</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nExpected: <code>%s</code> | Actual: <code>%s</code>",
 				html.EscapeString(t.Alias),
 				html.EscapeString(t.IPAddress),
 				html.EscapeString(t.SN),
-				ExpectedTimezone,
-				t.TerminalTZ,
+				formatGMTOffset(expectedTZ),
+				formatGMTOffset(t.TerminalTZ),
 			)
 		},
 		func() string {
 			return fmt.Sprintf(
-				"<b>[RECOVERED] Timezone Restored</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nTimezone: <code>GMT+%d</code>",
+				"<b>[RECOVERED] Timezone Restored</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nTimezone: <code>%s</code>",
 				html.EscapeString(t.Alias),
 				html.EscapeString(t.IPAddress),
 				html.EscapeString(t.SN),
-				t.TerminalTZ,
+				formatGMTOffset(t.TerminalTZ),
 			)
 		},
 	)
@@ -306,9 +307,9 @@ func (m *Monitor) handleHelp(ctx context.Context, b *bot.Bot, update *models.Upd
 			"/token - Fetch or refresh the ZKTeco API token (sudoers in PM only)\n"+
 			"/refresh - Alias for /token (sudoers in PM only)\n"+
 			"/help - Show this help message\n\n"+
-			"<i>Checking every %s (Expected TZ: GMT+%d)</i>",
-		CheckInterval,
-		ExpectedTimezone,
+			"<i>Checking every %s (Expected TZ: %s)</i>",
+		m.cfg.ZK.CheckInterval,
+		formatGMTOffset(m.cfg.ZK.ExpectedTZ()),
 	)
 
 	if err := m.sendHTML(ctx, update.Message.Chat.ID, text); err != nil {
@@ -335,7 +336,7 @@ func (m *Monitor) handleStats(ctx context.Context, b *bot.Bot, update *models.Up
 		case "3":
 			downCount++
 		}
-		if t.TerminalTZ != ExpectedTimezone {
+		if t.TerminalTZ != m.cfg.ZK.ExpectedTZ() {
 			tzIssues++
 		}
 
@@ -418,13 +419,13 @@ func (m *Monitor) ensureSnapshotReady(ctx context.Context, chatID int64, cmd str
 
 func formatTerminalEntry(t Terminal) string {
 	return fmt.Sprintf(
-		"• <b>%s</b>\n  ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  Status: <code>%s</code> | TZ: <code>GMT+%d</code>",
+		"• <b>%s</b>\n  ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  Status: <code>%s</code> | TZ: <code>%s</code>",
 		html.EscapeString(t.Alias),
 		t.ID,
 		html.EscapeString(t.IPAddress),
 		html.EscapeString(t.SN),
 		html.EscapeString(t.StatusLabel()),
-		t.TerminalTZ,
+		formatGMTOffset(t.TerminalTZ),
 	)
 }
 

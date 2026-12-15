@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/spf13/viper"
@@ -21,11 +22,21 @@ type Config struct {
 }
 
 type ZK struct {
-	Token    string `mapstructure:"token"`
-	URL      string `mapstructure:"url" validate:"required,url"`
-	Port     int    `mapstructure:"port" validate:"required,min=1,max=65535"`
-	Username string `mapstructure:"username" validate:"required"`
-	Password string `mapstructure:"password" validate:"required"`
+	Token            string        `mapstructure:"token"`
+	URL              string        `mapstructure:"url" validate:"required,url"`
+	Port             int           `mapstructure:"port" validate:"required,min=1,max=65535"`
+	Username         string        `mapstructure:"username" validate:"required"`
+	Password         string        `mapstructure:"password" validate:"required"`
+	ExpectedTimezone *int          `mapstructure:"expected_timezone" validate:"required,min=-12,max=14"`
+	CheckInterval    time.Duration `mapstructure:"check_interval" validate:"required,gt=0"`
+}
+
+// ExpectedTZ returns the configured expected GMT timezone offset.
+func (z ZK) ExpectedTZ() int {
+	if z.ExpectedTimezone == nil {
+		return 0
+	}
+	return *z.ExpectedTimezone
 }
 
 // BaseURL returns the combined base URL and port without a trailing slash.
