@@ -22,14 +22,17 @@ RUN --mount=type=cache,target=/gomod-cache \
 
 FROM alpine:3.25 AS runtime
 
+ARG UID=1000
+ARG GID=1000
+
 RUN apk add --no-cache ca-certificates tzdata && \
-    addgroup -g 1000 -S zkwatch && \
-    adduser -u 1000 -S -G zkwatch zkwatch
+    addgroup -g "${GID}" -S zkwatch && \
+    adduser -u "${UID}" -S -G zkwatch zkwatch
 
 ENV TZ="UTC"
 
 WORKDIR /app
-COPY --from=builder --chown=zkwatch:zkwatch /app/zkwatch /app/zkwatch
+COPY --from=builder --chown=${UID}:${GID} /app/zkwatch /app/zkwatch
 
 USER zkwatch
 
