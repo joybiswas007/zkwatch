@@ -410,7 +410,7 @@ func (m *Monitor) handleDown(ctx context.Context, b *bot.Bot, update *models.Upd
 	var entries []string
 	for _, t := range terminals {
 		if t.IsDown() {
-			entries = append(entries, formatTerminalEntry(t))
+			entries = append(entries, formatStatsEntry(t))
 		}
 	}
 
@@ -538,18 +538,6 @@ func formatStatsEntry(t Terminal) string {
 		html.EscapeString(t.StatusLabel()),
 		formatGMTOffset(t.TerminalTZ),
 		t.ID,
-	)
-}
-
-func formatTerminalEntry(t Terminal) string {
-	return fmt.Sprintf(
-		"• <b>%s</b>\n  ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  Status: <code>%s</code> | TZ: <code>%s</code>",
-		html.EscapeString(t.Alias),
-		t.ID,
-		html.EscapeString(t.IPAddress),
-		html.EscapeString(t.SN),
-		html.EscapeString(t.StatusLabel()),
-		formatGMTOffset(t.TerminalTZ),
 	)
 }
 
