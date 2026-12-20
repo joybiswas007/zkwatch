@@ -243,6 +243,7 @@ func TestCheckTerminalAlerts_ConfiguredTimezone(t *testing.T) {
 	m.cfg.ZK.ExpectedTimezone = &tz
 
 	m.CheckTerminalAlerts(context.Background(), Terminal{
+		ID:         5,
 		Alias:      "NY Gate",
 		IPAddress:  "10.0.0.5",
 		SN:         "SN-NY",
@@ -251,11 +252,29 @@ func TestCheckTerminalAlerts_ConfiguredTimezone(t *testing.T) {
 	})
 	waitForMessage(t, done)
 
-	if len(*sent) != 1 {
-		t.Fatalf("expected 1 alert, got %d", len(*sent))
+	m.CheckTerminalAlerts(context.Background(), Terminal{
+		ID:         5,
+		Alias:      "NY Gate",
+		IPAddress:  "10.0.0.5",
+		SN:         "SN-NY",
+		State:      "1",
+		TerminalTZ: -5,
+	})
+	waitForMessage(t, done)
+
+	if len(*sent) != 2 {
+		t.Fatalf("expected 2 messages (alert + recovery), got %d", len(*sent))
 	}
-	if !strings.Contains((*sent)[0], "Expected: <code>GMT-5</code> | Actual: <code>GMT+6</code>") {
-		t.Errorf("unexpected timezone alert message: %q", (*sent)[0])
+	alert := (*sent)[0]
+	if !strings.Contains(alert, "🔴 <b>[WARNING] Timezone Mismatch</b>") ||
+		!strings.Contains(alert, "├─ Expected: <code>GMT-5</code> | Actual: <code>GMT+6</code>") ||
+		!strings.Contains(alert, "└─ Reboot: <code>/reboot 5</code>") {
+		t.Errorf("unexpected timezone alert message: %q", alert)
+	}
+	recovery := (*sent)[1]
+	if !strings.Contains(recovery, "🟢 <b>[RECOVERED] Timezone Restored</b>") ||
+		!strings.Contains(recovery, "└─ Timezone: <code>GMT-5</code>") {
+		t.Errorf("unexpected timezone recovery message: %q", recovery)
 	}
 }
 

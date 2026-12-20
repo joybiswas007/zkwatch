@@ -166,18 +166,21 @@ func (m *Monitor) CheckTerminalAlerts(ctx context.Context, t Terminal) {
 		t.TerminalTZ != expectedTZ,
 		func() string {
 			return fmt.Sprintf(
-				"<b>[WARNING] Timezone Mismatch</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nExpected: <code>%s</code> | Actual: <code>%s</code>",
+				"🔴 <b>[WARNING] Timezone Mismatch</b>\n  ├─ Alias: <code>%s</code>\n  ├─ ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  ├─ Expected: <code>%s</code> | Actual: <code>%s</code>\n  └─ Reboot: <code>/reboot %d</code>",
 				html.EscapeString(t.Alias),
+				t.ID,
 				html.EscapeString(t.IPAddress),
 				html.EscapeString(t.SN),
 				formatGMTOffset(expectedTZ),
 				formatGMTOffset(t.TerminalTZ),
+				t.ID,
 			)
 		},
 		func() string {
 			return fmt.Sprintf(
-				"<b>[RECOVERED] Timezone Restored</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nTimezone: <code>%s</code>",
+				"🟢 <b>[RECOVERED] Timezone Restored</b>\n  ├─ Alias: <code>%s</code>\n  ├─ ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  └─ Timezone: <code>%s</code>",
 				html.EscapeString(t.Alias),
+				t.ID,
 				html.EscapeString(t.IPAddress),
 				html.EscapeString(t.SN),
 				formatGMTOffset(t.TerminalTZ),
@@ -192,17 +195,20 @@ func (m *Monitor) CheckTerminalAlerts(ctx context.Context, t Terminal) {
 		t.IsDown(),
 		func() string {
 			return fmt.Sprintf(
-				"<b>[WARNING] Terminal Down</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nStatus: <code>%s</code>",
+				"🔴 <b>[WARNING] Terminal Down</b>\n  ├─ Alias: <code>%s</code>\n  ├─ ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  ├─ Status: <code>%s</code>\n  └─ Reboot: <code>/reboot %d</code>",
 				html.EscapeString(t.Alias),
+				t.ID,
 				html.EscapeString(t.IPAddress),
 				html.EscapeString(t.SN),
 				html.EscapeString(t.StatusLabel()),
+				t.ID,
 			)
 		},
 		func() string {
 			return fmt.Sprintf(
-				"<b>[RECOVERED] Terminal Online</b>\nAlias: <code>%s</code>\nIP: <code>%s</code>\nSN: <code>%s</code>\nStatus: <code>%s</code>",
+				"🟢 <b>[RECOVERED] Terminal Online</b>\n  ├─ Alias: <code>%s</code>\n  ├─ ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  └─ Status: <code>%s</code>",
 				html.EscapeString(t.Alias),
+				t.ID,
 				html.EscapeString(t.IPAddress),
 				html.EscapeString(t.SN),
 				html.EscapeString(t.StatusLabel()),
