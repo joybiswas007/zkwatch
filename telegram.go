@@ -87,7 +87,7 @@ func (m *Monitor) registerHandlers() {
 		"reboot",
 		bot.MatchTypeCommandStartOnly,
 		m.handleReboot,
-		m.requireSudoer,
+		m.requireSudoerPM,
 	)
 
 	for _, cmd := range []string{"token", "refresh"} {
@@ -265,26 +265,6 @@ func (m *Monitor) requireAuthorized(next bot.HandlerFunc) bot.HandlerFunc {
 	}
 }
 
-func (m *Monitor) requireSudoer(next bot.HandlerFunc) bot.HandlerFunc {
-	return func(ctx context.Context, b *bot.Bot, update *models.Update) {
-		if update.Message == nil || update.Message.From == nil {
-			return
-		}
-
-		chatID := update.Message.Chat.ID
-		userID := update.Message.From.ID
-		if !m.isSudoer(userID) {
-			log.Printf("Unauthorized sudoer command attempt by user ID %d in chat %d", userID, chatID)
-			if err := m.sendHTML(ctx, chatID, "Unauthorized. Only sudoers can run this command."); err != nil {
-				log.Printf("Failed to send unauthorized reply: %v", err)
-			}
-			return
-		}
-
-		next(ctx, b, update)
-	}
-}
-
 func (m *Monitor) requireSudoerPM(next bot.HandlerFunc) bot.HandlerFunc {
 	return func(ctx context.Context, b *bot.Bot, update *models.Update) {
 		if update.Message == nil || update.Message.From == nil {
@@ -358,7 +338,7 @@ func (m *Monitor) handleHelp(ctx context.Context, b *bot.Bot, update *models.Upd
 			"<b>Commands:</b>\n"+
 			"/stats - Show terminal ID, IP, serial number, status, and timezone\n"+
 			"/down - List all down terminals\n"+
-			"/reboot &lt;id|all&gt; - Reboot a terminal by ID or all terminals (sudoers only)\n"+
+			"/reboot &lt;id|all&gt; - Reboot a terminal by ID or all terminals (sudoers in PM only)\n"+
 			"/token - Fetch or refresh the ZKTeco API token (sudoers in PM only)\n"+
 			"/refresh - Alias for /token (sudoers in PM only)\n"+
 			"/help - Show this help message\n\n"+
@@ -395,7 +375,7 @@ func (m *Monitor) handleStats(ctx context.Context, b *bot.Bot, update *models.Up
 			tzIssues++
 		}
 
-		entries = append(entries, formatTerminalEntry(t))
+		entries = append(entries, formatStatsEntry(t))
 	}
 
 	header := fmt.Sprintf(
@@ -546,6 +526,19 @@ func (m *Monitor) ensureSnapshotReady(ctx context.Context, chatID int64, cmd str
 	}
 
 	return terminals, lastChecked, true
+}
+
+func formatStatsEntry(t Terminal) string {
+	return fmt.Sprintf(
+		"• <b>%s</b>\n  ├─ ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  ├─ Status: <code>%s</code> | TZ: <code>%s</code>\n  └─ Reboot: <code>/reboot %d</code>",
+		html.EscapeString(t.Alias),
+		t.ID,
+		html.EscapeString(t.IPAddress),
+		html.EscapeString(t.SN),
+		html.EscapeString(t.StatusLabel()),
+		formatGMTOffset(t.TerminalTZ),
+		t.ID,
+	)
 }
 
 func formatTerminalEntry(t Terminal) string {

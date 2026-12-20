@@ -359,12 +359,41 @@ func TestRebootTerminals_EmptyIDs(t *testing.T) {
 	}
 }
 
-func TestHandleReboot_Unauthorized(t *testing.T) {
+func TestHandleStats_ShowsTreeRebootCommand(t *testing.T) {
 	m, sent, done := newTestMonitor(t)
+
+	m.UpdateSnapshot([]Terminal{
+		{ID: 8, Alias: "Gate A", IPAddress: "10.0.0.1", SN: "SN1", State: "1", TerminalTZ: 6},
+	})
 
 	m.bot.ProcessUpdate(context.Background(), &models.Update{
 		Message: &models.Message{
 			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 999},
+			Text: "/stats",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 6},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	if len(*sent) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(*sent))
+	}
+	msg := (*sent)[0]
+	if !strings.Contains(msg, "├─ ID: <code>8</code>") || !strings.Contains(msg, "└─ Reboot: <code>/reboot 8</code>") {
+		t.Errorf("expected tree-style reboot command in /stats output, got %q", msg)
+	}
+}
+
+func TestHandleReboot_UnauthorizedAndGroupRejected(t *testing.T) {
+	m, sent, done := newTestMonitor(t)
+
+	// Non-sudoer in PM
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 999, Type: models.ChatTypePrivate},
 			From: &models.User{ID: 999}, // not in sudoers
 			Text: "/reboot 8",
 			Entities: []models.MessageEntity{
@@ -374,8 +403,27 @@ func TestHandleReboot_Unauthorized(t *testing.T) {
 	})
 	waitForMessage(t, done)
 
-	if len(*sent) != 1 || !strings.Contains((*sent)[0], "Unauthorized") {
-		t.Fatalf("expected unauthorized reply, got %v", *sent)
+	// Sudoer in group chat (PM only)
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 1}, // sudoer
+			Text: "/reboot 8",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 7},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	if len(*sent) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(*sent))
+	}
+	if !strings.Contains((*sent)[0], "Unauthorized") {
+		t.Errorf("expected unauthorized reply, got %q", (*sent)[0])
+	}
+	if !strings.Contains((*sent)[1], "private chat") {
+		t.Errorf("expected PM-only reply, got %q", (*sent)[1])
 	}
 }
 
@@ -417,7 +465,7 @@ func TestHandleReboot_SingleIDAndAll(t *testing.T) {
 	// /reboot 8
 	m.bot.ProcessUpdate(context.Background(), &models.Update{
 		Message: &models.Message{
-			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			Chat: models.Chat{ID: 1, Type: models.ChatTypePrivate},
 			From: &models.User{ID: 1}, // sudoer
 			Text: "/reboot 8",
 			Entities: []models.MessageEntity{
@@ -483,7 +531,7 @@ func TestHandleReboot_InvalidUsageAndAPIError(t *testing.T) {
 	// Missing argument
 	m.bot.ProcessUpdate(context.Background(), &models.Update{
 		Message: &models.Message{
-			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			Chat: models.Chat{ID: 1, Type: models.ChatTypePrivate},
 			From: &models.User{ID: 1},
 			Text: "/reboot",
 			Entities: []models.MessageEntity{
@@ -496,7 +544,7 @@ func TestHandleReboot_InvalidUsageAndAPIError(t *testing.T) {
 	// Invalid ID
 	m.bot.ProcessUpdate(context.Background(), &models.Update{
 		Message: &models.Message{
-			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			Chat: models.Chat{ID: 1, Type: models.ChatTypePrivate},
 			From: &models.User{ID: 1},
 			Text: "/reboot abc",
 			Entities: []models.MessageEntity{
@@ -509,7 +557,7 @@ func TestHandleReboot_InvalidUsageAndAPIError(t *testing.T) {
 	// API error
 	m.bot.ProcessUpdate(context.Background(), &models.Update{
 		Message: &models.Message{
-			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			Chat: models.Chat{ID: 1, Type: models.ChatTypePrivate},
 			From: &models.User{ID: 1},
 			Text: "/reboot 80",
 			Entities: []models.MessageEntity{
