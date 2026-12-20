@@ -45,6 +45,21 @@ type Area struct {
 	AreaName string `json:"area_name"`
 }
 
+type RebootRequest struct {
+	Terminals []int `json:"terminals"`
+}
+
+type RebootResponse struct {
+	Detail string `json:"detail"`
+}
+
+type apiErrorResponse struct {
+	Detail    string `json:"detail"`
+	Terminals struct {
+		Terminals string `json:"terminals"`
+	} `json:"terminals"`
+}
+
 func (t Terminal) StatusLabel() string {
 	switch t.State {
 	case "1":

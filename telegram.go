@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -79,6 +80,14 @@ func (m *Monitor) registerHandlers() {
 		bot.MatchTypeCommandStartOnly,
 		m.handleDown,
 		m.requireAuthorized,
+	)
+
+	m.bot.RegisterHandler(
+		bot.HandlerTypeMessageText,
+		"reboot",
+		bot.MatchTypeCommandStartOnly,
+		m.handleReboot,
+		m.requireSudoer,
 	)
 
 	for _, cmd := range []string{"token", "refresh"} {
@@ -256,6 +265,26 @@ func (m *Monitor) requireAuthorized(next bot.HandlerFunc) bot.HandlerFunc {
 	}
 }
 
+func (m *Monitor) requireSudoer(next bot.HandlerFunc) bot.HandlerFunc {
+	return func(ctx context.Context, b *bot.Bot, update *models.Update) {
+		if update.Message == nil || update.Message.From == nil {
+			return
+		}
+
+		chatID := update.Message.Chat.ID
+		userID := update.Message.From.ID
+		if !m.isSudoer(userID) {
+			log.Printf("Unauthorized sudoer command attempt by user ID %d in chat %d", userID, chatID)
+			if err := m.sendHTML(ctx, chatID, "Unauthorized. Only sudoers can run this command."); err != nil {
+				log.Printf("Failed to send unauthorized reply: %v", err)
+			}
+			return
+		}
+
+		next(ctx, b, update)
+	}
+}
+
 func (m *Monitor) requireSudoerPM(next bot.HandlerFunc) bot.HandlerFunc {
 	return func(ctx context.Context, b *bot.Bot, update *models.Update) {
 		if update.Message == nil || update.Message.From == nil {
@@ -329,6 +358,7 @@ func (m *Monitor) handleHelp(ctx context.Context, b *bot.Bot, update *models.Upd
 			"<b>Commands:</b>\n"+
 			"/stats - Show terminal ID, IP, serial number, status, and timezone\n"+
 			"/down - List all down terminals\n"+
+			"/reboot &lt;id|all&gt; - Reboot a terminal by ID or all terminals (sudoers only)\n"+
 			"/token - Fetch or refresh the ZKTeco API token (sudoers in PM only)\n"+
 			"/refresh - Alias for /token (sudoers in PM only)\n"+
 			"/help - Show this help message\n\n"+
@@ -419,6 +449,82 @@ func (m *Monitor) handleDown(ctx context.Context, b *bot.Bot, update *models.Upd
 	}
 
 	m.sendChunkedHTML(ctx, update.Message.Chat.ID, header, entries)
+}
+
+func (m *Monitor) handleReboot(ctx context.Context, b *bot.Bot, update *models.Update) {
+	if update.Message == nil || update.Message.From == nil {
+		return
+	}
+
+	chatID := update.Message.Chat.ID
+	fields := strings.Fields(update.Message.Text)
+	if len(fields) != 2 {
+		if err := m.sendHTML(ctx, chatID, "Usage: <code>/reboot &lt;id|all&gt;</code>\nExamples:\n• <code>/reboot 8</code>\n• <code>/reboot all</code>"); err != nil {
+			log.Printf("Failed to send /reboot usage reply: %v", err)
+		}
+		return
+	}
+
+	token := GetZKToken()
+	if token == "" {
+		if err := m.sendHTML(ctx, chatID, "Token not initialized yet. A sudoer must run /token or /refresh in private chat."); err != nil {
+			log.Printf("Failed to send /reboot token-missing reply: %v", err)
+		}
+		return
+	}
+
+	arg := strings.ToLower(fields[1])
+	var (
+		targetIDs   []int
+		targetLabel string
+	)
+
+	if arg == "all" {
+		terminals, _, ok := m.ensureSnapshotReady(ctx, chatID, "/reboot")
+		if !ok {
+			return
+		}
+		if len(terminals) == 0 {
+			if err := m.sendHTML(ctx, chatID, "No terminals found to reboot."); err != nil {
+				log.Printf("Failed to send /reboot empty reply: %v", err)
+			}
+			return
+		}
+		targetIDs = make([]int, 0, len(terminals))
+		for _, t := range terminals {
+			targetIDs = append(targetIDs, t.ID)
+		}
+		targetLabel = fmt.Sprintf("all %d terminal(s)", len(targetIDs))
+	} else {
+		id, err := strconv.Atoi(arg)
+		if err != nil || id <= 0 {
+			if sendErr := m.sendHTML(ctx, chatID, "Invalid terminal ID. Usage: <code>/reboot &lt;id|all&gt;</code>"); sendErr != nil {
+				log.Printf("Failed to send /reboot invalid-id reply: %v", sendErr)
+			}
+			return
+		}
+		targetIDs = []int{id}
+		targetLabel = fmt.Sprintf("terminal ID <code>%d</code>", id)
+	}
+
+	result, err := rebootTerminals(ctx, m.cfg.ZK.BaseURL(), token, targetIDs)
+	if err != nil {
+		log.Printf("Failed to reboot %v (requested by sudoer %d): %v", targetIDs, update.Message.From.ID, err)
+		if sendErr := m.sendHTML(ctx, chatID, fmt.Sprintf("Failed to reboot %s: <code>%s</code>", targetLabel, html.EscapeString(err.Error()))); sendErr != nil {
+			log.Printf("Failed to send /reboot error reply: %v", sendErr)
+		}
+		return
+	}
+
+	detail := result.Detail
+	if detail == "" {
+		detail = "success"
+	}
+
+	log.Printf("Reboot requested for %v by sudoer %d: %s", targetIDs, update.Message.From.ID, detail)
+	if err := m.sendHTML(ctx, chatID, fmt.Sprintf("Reboot command sent for %s: <code>%s</code>", targetLabel, html.EscapeString(detail))); err != nil {
+		log.Printf("Failed to send /reboot success reply: %v", err)
+	}
 }
 
 func (m *Monitor) ensureSnapshotReady(ctx context.Context, chatID int64, cmd string) ([]Terminal, time.Time, bool) {

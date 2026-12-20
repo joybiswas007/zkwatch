@@ -288,3 +288,247 @@ func TestPruneAlertState_RemovesDeletedTerminals(t *testing.T) {
 		t.Error("expected deleted terminal SN2 to be pruned from alert state")
 	}
 }
+
+func TestRebootTerminals_Success(t *testing.T) {
+	var (
+		gotMethod string
+		gotPath   string
+		gotAuth   string
+		gotCT     string
+		gotReq    RebootRequest
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotCT = r.Header.Get("Content-Type")
+		if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(RebootResponse{Detail: "success"})
+	}))
+	t.Cleanup(srv.Close)
+
+	resp, err := rebootTerminals(context.Background(), srv.URL, "etoken", []int{8})
+	if err != nil {
+		t.Fatalf("rebootTerminals: %v", err)
+	}
+	if resp.Detail != "success" {
+		t.Errorf("expected detail=success, got %q", resp.Detail)
+	}
+	if gotMethod != http.MethodPost {
+		t.Errorf("expected POST, got %s", gotMethod)
+	}
+	if gotPath != "/iclock/api/terminals/reboot/" {
+		t.Errorf("expected path /iclock/api/terminals/reboot/, got %s", gotPath)
+	}
+	if gotAuth != "Token etoken" {
+		t.Errorf("expected Authorization 'Token etoken', got %q", gotAuth)
+	}
+	if gotCT != "application/json" {
+		t.Errorf("expected Content-Type application/json, got %q", gotCT)
+	}
+	if len(gotReq.Terminals) != 1 || gotReq.Terminals[0] != 8 {
+		t.Errorf("expected terminals [8], got %v", gotReq.Terminals)
+	}
+}
+
+func TestRebootTerminals_NestedValidationError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"terminals":{"terminals":"Invalid pk \"80\" - object does not exist."}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := rebootTerminals(context.Background(), srv.URL, "etoken", []int{80})
+	if err == nil {
+		t.Fatal("expected error for invalid pk")
+	}
+	if !strings.Contains(err.Error(), `Invalid pk "80" - object does not exist.`) {
+		t.Errorf("expected nested error message, got %q", err.Error())
+	}
+}
+
+func TestRebootTerminals_EmptyIDs(t *testing.T) {
+	if _, err := rebootTerminals(context.Background(), "http://127.0.0.1", "etoken", nil); err == nil {
+		t.Fatal("expected error for empty terminal IDs")
+	}
+}
+
+func TestHandleReboot_Unauthorized(t *testing.T) {
+	m, sent, done := newTestMonitor(t)
+
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 999}, // not in sudoers
+			Text: "/reboot 8",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 7},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], "Unauthorized") {
+		t.Fatalf("expected unauthorized reply, got %v", *sent)
+	}
+}
+
+func TestHandleReboot_SingleIDAndAll(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Set("zk.token", "test-api-token")
+
+	var (
+		mu      sync.Mutex
+		gotReqs []RebootRequest
+	)
+	zkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req RebootRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		mu.Lock()
+		gotReqs = append(gotReqs, req)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(RebootResponse{Detail: "success"})
+	}))
+	t.Cleanup(zkSrv.Close)
+
+	m, sent, done := newTestMonitor(t)
+	parts := strings.Split(strings.TrimPrefix(zkSrv.URL, "http://"), ":")
+	m.cfg.ZK.URL = "http://" + parts[0]
+	var port int
+	if err := json.Unmarshal([]byte(parts[1]), &port); err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+	m.cfg.ZK.Port = port
+	m.UpdateSnapshot([]Terminal{
+		{ID: 1, Alias: "Gate A", SN: "SN1"},
+		{ID: 2, Alias: "Gate B", SN: "SN2"},
+	})
+
+	// /reboot 8
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 1}, // sudoer
+			Text: "/reboot 8",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 7},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	// /reboot all
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 1, Type: models.ChatTypePrivate},
+			From: &models.User{ID: 1}, // sudoer
+			Text: "/reboot all",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 7},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	if len(gotReqs) != 2 {
+		t.Fatalf("expected 2 API requests, got %d", len(gotReqs))
+	}
+	if len(gotReqs[0].Terminals) != 1 || gotReqs[0].Terminals[0] != 8 {
+		t.Errorf("expected first reboot [8], got %v", gotReqs[0].Terminals)
+	}
+	if len(gotReqs[1].Terminals) != 2 || gotReqs[1].Terminals[0] != 1 || gotReqs[1].Terminals[1] != 2 {
+		t.Errorf("expected second reboot [1 2], got %v", gotReqs[1].Terminals)
+	}
+	if len(*sent) != 2 {
+		t.Fatalf("expected 2 Telegram messages, got %d", len(*sent))
+	}
+	if !strings.Contains((*sent)[0], "terminal ID <code>8</code>") || !strings.Contains((*sent)[0], "success") {
+		t.Errorf("unexpected single reboot reply: %q", (*sent)[0])
+	}
+	if !strings.Contains((*sent)[1], "all 2 terminal(s)") || !strings.Contains((*sent)[1], "success") {
+		t.Errorf("unexpected all reboot reply: %q", (*sent)[1])
+	}
+}
+
+func TestHandleReboot_InvalidUsageAndAPIError(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Set("zk.token", "test-api-token")
+
+	zkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"terminals":{"terminals":"Invalid pk \"80\" - object does not exist."}}`))
+	}))
+	t.Cleanup(zkSrv.Close)
+
+	m, sent, done := newTestMonitor(t)
+	parts := strings.Split(strings.TrimPrefix(zkSrv.URL, "http://"), ":")
+	m.cfg.ZK.URL = "http://" + parts[0]
+	var port int
+	if err := json.Unmarshal([]byte(parts[1]), &port); err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+	m.cfg.ZK.Port = port
+
+	// Missing argument
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 1},
+			Text: "/reboot",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 7},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	// Invalid ID
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 1},
+			Text: "/reboot abc",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 7},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	// API error
+	m.bot.ProcessUpdate(context.Background(), &models.Update{
+		Message: &models.Message{
+			Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+			From: &models.User{ID: 1},
+			Text: "/reboot 80",
+			Entities: []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 7},
+			},
+		},
+	})
+	waitForMessage(t, done)
+
+	if len(*sent) != 3 {
+		t.Fatalf("expected 3 messages, got %d", len(*sent))
+	}
+	if !strings.Contains((*sent)[0], "Usage:") {
+		t.Errorf("expected usage message, got %q", (*sent)[0])
+	}
+	if !strings.Contains((*sent)[1], "Invalid terminal ID") {
+		t.Errorf("expected invalid ID message, got %q", (*sent)[1])
+	}
+	if !strings.Contains((*sent)[2], "Invalid pk &#34;80&#34; - object does not exist.") {
+		t.Errorf("expected escaped API error message, got %q", (*sent)[2])
+	}
+}

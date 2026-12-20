@@ -82,6 +82,7 @@ make down          # Stop and remove the container
 | `/help` | Group or Sudoer (PM) | Show available commands, check interval, and expected timezone |
 | `/stats` | Group or Sudoer (PM) | Show summary counts (Total, Online, Down, TZ Issues) and details for every terminal |
 | `/down` | Group or Sudoer (PM) | List only terminals currently in `Down` state |
+| `/reboot <id\|all>` | Sudoer (Group or PM) | Reboot a specific terminal by ID or all terminals |
 | `/token` | Sudoer (PM only) | Authenticate with ZKTeco, save the API token to config, and trigger an immediate check |
 | `/refresh` | Sudoer (PM only) | Alias for `/token` |
 

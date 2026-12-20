@@ -189,11 +189,14 @@ func parseAPIError(res *http.Response) error {
 		return fmt.Errorf("unexpected status %d (failed to read body: %w)", res.StatusCode, err)
 	}
 
-	var detail struct {
-		Detail string `json:"detail"`
-	}
-	if err := json.Unmarshal(body, &detail); err == nil && detail.Detail != "" {
-		return fmt.Errorf("unexpected status %d: %s", res.StatusCode, detail.Detail)
+	var apiErr apiErrorResponse
+	if err := json.Unmarshal(body, &apiErr); err == nil {
+		if apiErr.Detail != "" {
+			return fmt.Errorf("unexpected status %d: %s", res.StatusCode, apiErr.Detail)
+		}
+		if apiErr.Terminals.Terminals != "" {
+			return fmt.Errorf("unexpected status %d: %s", res.StatusCode, apiErr.Terminals.Terminals)
+		}
 	}
 
 	msg := strings.TrimSpace(string(body))
@@ -275,4 +278,48 @@ func getToken(ctx context.Context, baseURL, username, password string) (string, 
 	}
 
 	return token.Token, nil
+}
+
+func rebootTerminals(ctx context.Context, baseURL, token string, terminalIDs []int) (*RebootResponse, error) {
+	if len(terminalIDs) == 0 {
+		return nil, fmt.Errorf("at least one terminal ID is required")
+	}
+
+	payload := RebootRequest{
+		Terminals: terminalIDs,
+	}
+
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal reboot request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		fmt.Sprintf("%s/iclock/api/terminals/reboot/", baseURL),
+		bytes.NewReader(jsonData),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create reboot request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("Token %s", token))
+
+	res, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		return nil, parseAPIError(res)
+	}
+
+	var result RebootResponse
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode reboot response: %w", err)
+	}
+
+	return &result, nil
 }
