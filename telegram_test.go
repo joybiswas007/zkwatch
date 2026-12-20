@@ -117,8 +117,8 @@ func TestHandleDown_ListsOnlyDownTerminals(t *testing.T) {
 	if strings.Contains(msg, "Gate A") {
 		t.Errorf("did not expect online terminal Gate A in %q", msg)
 	}
-	if !strings.Contains(msg, "Gate B") || !strings.Contains(msg, "Gate C") {
-		t.Errorf("expected down terminals Gate B and Gate C in %q", msg)
+	if !strings.Contains(msg, "🔴 <b>Gate B</b>") || !strings.Contains(msg, "🔴 <b>Gate C</b>") {
+		t.Errorf("expected down terminals Gate B and Gate C with red emoji in %q", msg)
 	}
 }
 
@@ -383,6 +383,7 @@ func TestHandleStats_ShowsTreeRebootCommand(t *testing.T) {
 
 	m.UpdateSnapshot([]Terminal{
 		{ID: 8, Alias: "Gate A", IPAddress: "10.0.0.1", SN: "SN1", State: "1", TerminalTZ: 6},
+		{ID: 9, Alias: "Gate B", IPAddress: "10.0.0.2", SN: "SN2", State: "3", TerminalTZ: 6},
 	})
 
 	m.bot.ProcessUpdate(context.Background(), &models.Update{
@@ -401,6 +402,9 @@ func TestHandleStats_ShowsTreeRebootCommand(t *testing.T) {
 		t.Fatalf("expected 1 message, got %d", len(*sent))
 	}
 	msg := (*sent)[0]
+	if !strings.Contains(msg, "🟢 <b>Gate A</b>") || !strings.Contains(msg, "🔴 <b>Gate B</b>") {
+		t.Errorf("expected green/red status emojis in /stats output, got %q", msg)
+	}
 	if !strings.Contains(msg, "├─ ID: <code>8</code>") || !strings.Contains(msg, "└─ Reboot: <code>/reboot 8</code>") {
 		t.Errorf("expected tree-style reboot command in /stats output, got %q", msg)
 	}

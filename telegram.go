@@ -536,7 +536,8 @@ func (m *Monitor) ensureSnapshotReady(ctx context.Context, chatID int64, cmd str
 
 func formatStatsEntry(t Terminal) string {
 	return fmt.Sprintf(
-		"• <b>%s</b>\n  ├─ ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  ├─ Status: <code>%s</code> | TZ: <code>%s</code>\n  └─ Reboot: <code>/reboot %d</code>",
+		"%s <b>%s</b>\n  ├─ ID: <code>%d</code> | IP: <code>%s</code> | SN: <code>%s</code>\n  ├─ Status: <code>%s</code> | TZ: <code>%s</code>\n  └─ Reboot: <code>/reboot %d</code>",
+		t.StatusEmoji(),
 		html.EscapeString(t.Alias),
 		t.ID,
 		html.EscapeString(t.IPAddress),

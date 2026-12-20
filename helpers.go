@@ -74,6 +74,17 @@ func (t Terminal) StatusLabel() string {
 	}
 }
 
+func (t Terminal) StatusEmoji() string {
+	switch t.State {
+	case "1":
+		return "🟢"
+	case "3":
+		return "🔴"
+	default:
+		return "⚪"
+	}
+}
+
 func formatGMTOffset(offset int) string {
 	if offset < 0 {
 		return fmt.Sprintf("GMT%d", offset)
