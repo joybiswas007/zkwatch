@@ -253,6 +253,7 @@ func (m *Monitor) requireAuthorized(next bot.HandlerFunc) bot.HandlerFunc {
 
 		chatID := update.Message.Chat.ID
 		if chatID == m.cfg.Bot.GroupID {
+			m.deleteMessage(ctx, chatID, update.Message.ID)
 			next(ctx, b, update)
 			return
 		}
@@ -267,6 +268,7 @@ func (m *Monitor) requireAuthorized(next bot.HandlerFunc) bot.HandlerFunc {
 			return
 		}
 
+		m.deleteMessage(ctx, chatID, update.Message.ID)
 		next(ctx, b, update)
 	}
 }
@@ -578,4 +580,16 @@ func (m *Monitor) sendHTML(ctx context.Context, chatID int64, text string) error
 		ParseMode: models.ParseModeHTML,
 	})
 	return err
+}
+
+func (m *Monitor) deleteMessage(ctx context.Context, chatID int64, messageID int) {
+	if messageID == 0 {
+		return
+	}
+	if _, err := m.bot.DeleteMessage(ctx, &bot.DeleteMessageParams{
+		ChatID:    chatID,
+		MessageID: messageID,
+	}); err != nil {
+		log.Printf("Failed to delete command message %d in chat %d: %v", messageID, chatID, err)
+	}
 }

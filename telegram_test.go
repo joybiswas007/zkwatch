@@ -603,3 +603,92 @@ func TestHandleReboot_InvalidUsageAndAPIError(t *testing.T) {
 		t.Errorf("expected escaped API error message, got %q", (*sent)[2])
 	}
 }
+
+func TestRequireAuthorized_DeletesCommandMessage(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		deleted []string
+		sent    []string
+	)
+	done := make(chan struct{}, 10)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(1 << 20)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/deleteMessage"):
+			mu.Lock()
+			deleted = append(deleted, r.FormValue("chat_id")+":"+r.FormValue("message_id"))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": true})
+			return
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			mu.Lock()
+			sent = append(sent, r.FormValue("text"))
+			mu.Unlock()
+			done <- struct{}{}
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":     true,
+			"result": map[string]any{"message_id": 1},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	b, err := bot.New("test-token", bot.WithServerURL(srv.URL), bot.WithSkipGetMe())
+	if err != nil {
+		t.Fatalf("bot.New: %v", err)
+	}
+
+	defaultTZ := 6
+	m := &Monitor{
+		cfg: Config{
+			ZK:  ZK{ExpectedTimezone: &defaultTZ, CheckInterval: time.Minute},
+			Bot: Bot{GroupID: 100},
+		},
+		bot:         b,
+		sudoers:     map[int64]struct{}{1: {}},
+		checkNow:    make(chan struct{}, 1),
+		tzAlerted:   make(map[string]bool),
+		downAlerted: make(map[string]bool),
+	}
+	m.registerHandlers()
+	m.UpdateSnapshot([]Terminal{
+		{ID: 1, Alias: "Gate A", State: "1", TerminalTZ: 6},
+	})
+
+	cmds := []struct {
+		id   int
+		text string
+	}{
+		{id: 11, text: "/help"},
+		{id: 12, text: "/stats"},
+		{id: 13, text: "/down"},
+	}
+
+	for _, c := range cmds {
+		m.bot.ProcessUpdate(context.Background(), &models.Update{
+			Message: &models.Message{
+				ID:   c.id,
+				Chat: models.Chat{ID: 100, Type: models.ChatTypeGroup},
+				From: &models.User{ID: 999},
+				Text: c.text,
+				Entities: []models.MessageEntity{
+					{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: len(c.text)},
+				},
+			},
+		})
+		waitForMessage(t, done)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(deleted) != 3 || deleted[0] != "100:11" || deleted[1] != "100:12" || deleted[2] != "100:13" {
+		t.Fatalf("expected deleted [100:11 100:12 100:13], got %v", deleted)
+	}
+	if len(sent) != 3 {
+		t.Fatalf("expected 3 replies, got %d", len(sent))
+	}
+}
